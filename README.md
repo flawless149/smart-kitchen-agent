@@ -4,6 +4,8 @@
 
 ![Smart Kitchen Agent 메인 화면](docs/screenshots/hero.png)
 
+**배포 주소**: https://smart-kitchen-agent.vercel.app
+
 ---
 
 ## 주요 기능
@@ -31,6 +33,7 @@
 - **콘텐츠 및 테마 편집**: 히어로 문구, 브랜드 색상, 기관/연락처 정보를 수정합니다.
 - **임시저장(Draft)과 실서버 배포(Publish)**: 임시저장은 방문자 화면에 반영되지 않고, 배포 시점에만 공개 화면이 바뀝니다.
 - **리비전 이력과 롤백**: 배포 내역이 자동으로 기록되며, 원클릭으로 이전 버전을 복원할 수 있습니다.
+- **이미지 업로드**: 업로드한 이미지는 Vercel Blob에 저장되어 공개 URL로 제공됩니다.
 - **상담 문의함**: 홈페이지 문의 폼으로 접수된 내역을 확인합니다.
 - **DB 백업**: 전체 데이터를 JSON 파일로 내려받습니다.
 
@@ -44,9 +47,12 @@
 | 영역 | 사용 기술 |
 |------|-----------|
 | 프론트엔드 | React 19, TypeScript, Vite 8, Tailwind CSS v4, lucide-react |
-| 백엔드 | Node.js, Express 5, better-sqlite3 (SQLite, WAL 모드) |
+| 백엔드 | Node.js, Express 5 (Vercel 서버리스 함수) |
+| 데이터베이스 | PostgreSQL (Neon, Vercel Marketplace 연동) |
+| 파일 저장소 | Vercel Blob |
 | 인증 | JWT(24시간 만료), bcryptjs 비밀번호 해시 |
-| 업로드 | multer |
+| 업로드 | multer (메모리 저장 후 Vercel Blob으로 전송) |
+| 배포 | Vercel (프론트엔드 정적 파일 + `/api` 서버리스 함수) |
 
 ---
 
@@ -54,16 +60,19 @@
 
 ```
 SmartKitchenAgent_Project/
+├── api/
+│   └── index.js            # Vercel 서버리스 진입점 (server/index.js 재노출)
 ├── client/                 # React + Vite 프론트엔드
 │   ├── src/
 │   │   ├── components/     # 화면 섹션 및 관리자 대시보드
 │   │   ├── App.tsx         # CMS 데이터 로딩 및 섹션 조립
 │   │   └── types.ts        # CMS 데이터 타입 정의
 │   └── vite.config.ts      # 개발 서버 포트 3000, /api 프록시(5000)
-├── server/                 # Express 백엔드
-│   ├── index.js            # REST API (인증, CMS, 냉장고, 파이프라인, 문의)
-│   └── db.js               # SQLite 스키마와 초기 시드 데이터
+├── server/
+│   ├── index.js            # Express REST API (인증, CMS, 냉장고, 파이프라인, 문의, 업로드)
+│   └── db.js               # Postgres 연결, 스키마 생성, 초기 시드 데이터
 ├── docs/screenshots/       # README용 화면 캡처
+├── vercel.json             # Vercel 빌드 설정과 라우팅 규칙
 ├── install-all.bat         # 서버/클라이언트 의존성 일괄 설치 (Windows)
 ├── start-server.bat        # 백엔드 실행 (Windows)
 └── start-client.bat        # 프론트엔드 실행 (Windows)
@@ -75,9 +84,20 @@ SmartKitchenAgent_Project/
 
 ### 사전 준비
 - [Node.js](https://nodejs.org/) v18 이상
-- Windows에서 `better-sqlite3`를 설치할 때 C++ 빌드 도구가 필요할 수 있습니다. 설치가 실패하면 Visual Studio Build Tools 2022의 "C++를 사용한 데스크톱 개발" 워크로드를 설치하세요.
+- PostgreSQL 데이터베이스 (Neon 무료 플랜 권장)
+- Vercel 계정 (배포 시에만 필요)
 
-### 1. 의존성 설치
+### 1. 환경 변수 설정
+
+프로젝트 루트에 `.env.local` 파일을 만들고 DB 접속 주소를 적습니다. Vercel에 배포했다면 Vercel CLI(`vercel env pull`)로 내려받을 수 있습니다.
+
+```
+DATABASE_URL=postgresql://사용자:비밀번호@호스트/데이터베이스?sslmode=require
+```
+
+`.env.local`은 `.gitignore`에 포함되어 있어 Git에 올라가지 않습니다.
+
+### 2. 의존성 설치
 
 ```powershell
 # 백엔드
@@ -93,7 +113,7 @@ cd ..
 
 Windows에서는 `install-all.bat`을 실행해도 됩니다.
 
-### 2. 서버와 클라이언트 실행
+### 3. 서버와 클라이언트 실행
 터미널을 두 개 열고 각각 실행합니다.
 
 ```powershell
@@ -104,15 +124,20 @@ npm run server
 npm run client
 ```
 
-브라우저에서 `http://localhost:3000`에 접속합니다.
+브라우저에서 `http://localhost:3000`에 접속합니다. 서버가 처음 실행될 때 테이블과 샘플 데이터가 자동으로 만들어집니다.
 
-### 3. 빌드 확인
+### 4. 빌드 확인
 
 ```powershell
 npm run build
 ```
 
 TypeScript 검사와 Vite 프로덕션 빌드를 수행하며, 결과물은 `client/dist/`에 생성됩니다.
+
+### 5. Vercel 배포
+1. GitHub 저장소를 Vercel 프로젝트에 연결합니다.
+2. Marketplace에서 Neon(Postgres)과 Vercel Blob 스토어를 프로젝트에 연결합니다. 두 연동이 환경 변수(`DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`)를 자동으로 설정합니다.
+3. `vercel --prod` 또는 GitHub 푸시로 배포합니다.
 
 ---
 
@@ -123,7 +148,7 @@ TypeScript 검사와 Vite 프로덕션 빌드를 수행하며, 결과물은 `cli
 | 아이디 | `admin` |
 | 비밀번호 | `admin1234!` |
 
-처음 서버를 실행하면 위 계정과 샘플 데이터(CMS 콘텐츠 10개 섹션, 냉장고 재료 7개)가 자동으로 생성됩니다. 실제 배포 전에는 비밀번호를 반드시 변경하세요.
+처음 서버를 실행하면 위 계정과 샘플 데이터(CMS 콘텐츠 10개 섹션, 냉장고 재료 7개)가 자동으로 생성됩니다. 과제 채점을 위해 공개된 계정이며, 실제 운영 시에는 비밀번호를 변경해야 합니다.
 
 ---
 
@@ -143,6 +168,7 @@ TypeScript 검사와 Vite 프로덕션 빌드를 수행하며, 결과물은 `cli
 | POST | `/api/admin/content/publish` | 배포 | 관리자 이상 |
 | POST | `/api/admin/content/rollback` | 버전 롤백 | 관리자 이상 |
 | GET | `/api/admin/revisions` | 리비전 이력 | 필요 |
+| POST | `/api/admin/upload` | 이미지 업로드 (Vercel Blob) | 필요 |
 | GET | `/api/admin/inquiries` | 문의 목록 | 필요 |
 | GET | `/api/admin/backup/export` | DB 백업 다운로드 | 관리자 이상 |
 
@@ -151,7 +177,7 @@ TypeScript 검사와 Vite 프로덕션 빌드를 수행하며, 결과물은 `cli
 ## 참고 사항
 - 에이전트 추론과 레시피는 현재 규칙 기반 시뮬레이션입니다. 실제 LLM 호출은 포함되어 있지 않습니다.
 - 장보기 링크는 쿠팡과 마켓컬리 검색 페이지로 연결되며, 제휴 링크 코드는 들어 있지 않습니다.
-- 데이터는 로컬 SQLite 파일(`server/data/smartkitchen.db`)에 저장되며, Git에는 포함되지 않습니다.
+- 데이터는 Neon Postgres에 저장됩니다. 로컬 SQLite 파일은 더 이상 사용하지 않습니다.
 
 ## 라이선스
-이 프로젝트는 학습 및 기획 목적의 데모입니다.
+이 프로젝트는 대학교 AI 수업 과제로 작성된 학습용 데모입니다.
