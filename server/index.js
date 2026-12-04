@@ -5,6 +5,7 @@ const fs = require('fs');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
+const { put } = require('@vercel/blob');
 const { db, initDb } = require('./db');
 
 const app = express();
@@ -25,24 +26,17 @@ app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Uploads: local disk only. Vercel's filesystem is read-only/ephemeral, so writes are
-// attempted in /tmp and will NOT persist across requests in production.
-const uploadDir = process.env.VERCEL ? '/tmp/uploads' : path.join(__dirname, 'uploads');
-try {
-  if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-} catch (e) {
-  // ignore: directory creation can fail on read-only filesystems
-}
-app.use('/uploads', express.static(uploadDir));
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, uploadDir),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname);
-    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`);
+// Uploads go to Vercel Blob (public store). Files are kept in memory only long enough to upload.
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB per image
+  fileFilter: (req, file, cb) => {
+    if (!file.mimetype.startsWith('image/')) {
+      return cb(new Error('이미지 파일만 업로드할 수 있습니다.'));
+    }
+    cb(null, true);
   }
 });
-const upload = multer({ storage });
 
 // Auth Middleware
 function authMiddleware(req, res, next) {
@@ -260,13 +254,26 @@ app.get('/api/admin/revisions', authMiddleware, wrap(async (req, res) => {
   res.json({ success: true, revisions: rows });
 }));
 
-app.post('/api/admin/upload', authMiddleware, upload.single('file'), (req, res) => {
+app.post('/api/admin/upload', authMiddleware, (req, res, next) => {
+  upload.single('file')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    next();
+  });
+}, wrap(async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ success: false, message: '업로드할 파일이 없습니다.' });
   }
-  const fileUrl = `/uploads/${req.file.filename}`;
-  res.json({ success: true, fileUrl, filename: req.file.filename });
-});
+  const ext = path.extname(req.file.originalname).toLowerCase();
+  const pathname = `cms/${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
+  const blob = await put(pathname, req.file.buffer, {
+    access: 'public',
+    contentType: req.file.mimetype,
+    addRandomSuffix: false
+  });
+  res.json({ success: true, fileUrl: blob.url, filename: pathname });
+}));
 
 app.get('/api/admin/backup/export', authMiddleware, roleMiddleware(['superadmin', 'admin']), wrap(async (req, res) => {
   const contents = (await db.query('SELECT * FROM cms_contents')).rows;
@@ -529,4 +536,5 @@ function simulateActionAgent(reasoning, fridge) {
 }
 
 module.exports = app;
+
 
