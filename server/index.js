@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
@@ -7,25 +7,34 @@ const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const { db, initDb } = require('./db');
 
-initDb();
-
 const app = express();
-const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'smartkitchen-agent-secure-token-2026';
+
+// Make sure the schema exists before any request is handled (cached per instance)
+app.use(async (req, res, next) => {
+  try {
+    await initDb();
+    next();
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'DB 초기화 실패: ' + err.message });
+  }
+});
 
 // Middlewares
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Static uploads directory
-const uploadDir = path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
+// Uploads: local disk only. Vercel's filesystem is read-only/ephemeral, so writes are
+// attempted in /tmp and will NOT persist across requests in production.
+const uploadDir = process.env.VERCEL ? '/tmp/uploads' : path.join(__dirname, 'uploads');
+try {
+  if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
+} catch (e) {
+  // ignore: directory creation can fail on read-only filesystems
 }
 app.use('/uploads', express.static(uploadDir));
 
-// Multer storage
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, uploadDir),
   filename: (req, file, cb) => {
@@ -43,8 +52,7 @@ function authMiddleware(req, res, next) {
   }
   const token = authHeader.split(' ')[1];
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    req.user = decoded;
+    req.user = jwt.verify(token, JWT_SECRET);
     next();
   } catch (err) {
     return res.status(403).json({ success: false, message: '유효하지 않거나 만료된 토큰입니다.' });
@@ -60,22 +68,25 @@ function roleMiddleware(requiredRoles) {
   };
 }
 
+// Wrap async handlers so errors reach the 500 handler
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
 /* ==========================================================================
    1. AUTHENTICATION & USER MANAGEMENT
    ========================================================================== */
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', wrap(async (req, res) => {
   const { username, password } = req.body;
   if (!username || !password) {
     return res.status(400).json({ success: false, message: '아이디와 비밀번호를 입력해주세요.' });
   }
 
-  const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+  const { rows } = await db.query('SELECT * FROM users WHERE username = $1', [username]);
+  const user = rows[0];
   if (!user) {
     return res.status(401).json({ success: false, message: '존재하지 않는 계정이거나 비밀번호가 일치하지 않습니다.' });
   }
 
-  const isMatch = bcrypt.compareSync(password, user.password);
-  if (!isMatch) {
+  if (!bcrypt.compareSync(password, user.password)) {
     return res.status(401).json({ success: false, message: '비밀번호가 올바르지 않습니다.' });
   }
 
@@ -90,178 +101,165 @@ app.post('/api/auth/login', (req, res) => {
     token,
     user: { id: user.id, username: user.username, name: user.name, role: user.role }
   });
-});
+}));
 
-app.get('/api/auth/me', authMiddleware, (req, res) => {
-  const user = db.prepare('SELECT id, username, name, role, created_at FROM users WHERE id = ?').get(req.user.id);
-  if (!user) return res.status(404).json({ success: false, message: '사용자를 찾을 수 없습니다.' });
-  res.json({ success: true, user });
-});
+app.get('/api/auth/me', authMiddleware, wrap(async (req, res) => {
+  const { rows } = await db.query('SELECT id, username, name, role, created_at FROM users WHERE id = $1', [req.user.id]);
+  if (!rows[0]) return res.status(404).json({ success: false, message: '사용자를 찾을 수 없습니다.' });
+  res.json({ success: true, user: rows[0] });
+}));
 
-app.get('/api/admin/users', authMiddleware, roleMiddleware(['superadmin']), (req, res) => {
-  const users = db.prepare('SELECT id, username, name, role, created_at FROM users ORDER BY id ASC').all();
-  res.json({ success: true, users });
-});
+app.get('/api/admin/users', authMiddleware, roleMiddleware(['superadmin']), wrap(async (req, res) => {
+  const { rows } = await db.query('SELECT id, username, name, role, created_at FROM users ORDER BY id ASC');
+  res.json({ success: true, users: rows });
+}));
 
-app.post('/api/admin/users', authMiddleware, roleMiddleware(['superadmin']), (req, res) => {
+app.post('/api/admin/users', authMiddleware, roleMiddleware(['superadmin']), wrap(async (req, res) => {
   const { username, password, name, role } = req.body;
   if (!username || !password || !name) {
     return res.status(400).json({ success: false, message: '모든 필수 항목을 입력해주세요.' });
   }
-  const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
-  if (existing) {
+  const existing = await db.query('SELECT id FROM users WHERE username = $1', [username]);
+  if (existing.rowCount > 0) {
     return res.status(400).json({ success: false, message: '이미 존재하는 아이디입니다.' });
   }
   const hash = bcrypt.hashSync(password, 10);
-  db.prepare('INSERT INTO users (username, password, name, role) VALUES (?, ?, ?, ?)').run(
-    username,
-    hash,
-    name,
-    role || 'editor'
-  );
+  await db.query('INSERT INTO users (username, password, name, role) VALUES ($1, $2, $3, $4)', [
+    username, hash, name, role || 'editor'
+  ]);
   res.json({ success: true, message: '새 관리자가 성공적으로 등록되었습니다.' });
-});
+}));
 
 /* ==========================================================================
    2. PUBLIC CMS API (홈페이지 방문자용 - 배포/승인된 콘텐츠)
    ========================================================================== */
-app.get('/api/public/content', (req, res) => {
-  try {
-    const rows = db.prepare('SELECT section_key, published_content, updated_at FROM cms_contents').all();
-    const contents = {};
-    for (const row of rows) {
-      try {
-        contents[row.section_key] = JSON.parse(row.published_content);
-      } catch (e) {
-        contents[row.section_key] = row.published_content;
-      }
+app.get('/api/public/content', wrap(async (req, res) => {
+  const { rows } = await db.query('SELECT section_key, published_content, updated_at FROM cms_contents');
+  const contents = {};
+  for (const row of rows) {
+    try {
+      contents[row.section_key] = JSON.parse(row.published_content);
+    } catch (e) {
+      contents[row.section_key] = row.published_content;
     }
-    res.json({ success: true, contents });
-  } catch (err) {
-    res.status(500).json({ success: false, message: '콘텐츠 조회 오류', error: err.message });
   }
-});
+  res.json({ success: true, contents });
+}));
 
 /* ==========================================================================
-   3. ADMIN CMS API (관리자 편집, 임시저장, 미리보기, 승인/게시, 이력/롤백)
+   3. ADMIN CMS API (관리자 편집, 임시저장, 승인/게시, 이력/롤백)
    ========================================================================== */
-// Get all CMS content for admin (includes draft + published + change status)
-app.get('/api/admin/content', authMiddleware, (req, res) => {
-  try {
-    const rows = db.prepare('SELECT * FROM cms_contents ORDER BY id ASC').all();
-    const result = rows.map(r => ({
-      id: r.id,
-      section_key: r.section_key,
-      draft_content: JSON.parse(r.draft_content),
-      published_content: JSON.parse(r.published_content),
-      has_unapproved_changes: Boolean(r.has_unapproved_changes),
-      updated_by: r.updated_by,
-      updated_at: r.updated_at
-    }));
-    res.json({ success: true, sections: result });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
+app.get('/api/admin/content', authMiddleware, wrap(async (req, res) => {
+  const { rows } = await db.query('SELECT * FROM cms_contents ORDER BY id ASC');
+  const sections = rows.map(r => ({
+    id: r.id,
+    section_key: r.section_key,
+    draft_content: JSON.parse(r.draft_content),
+    published_content: JSON.parse(r.published_content),
+    has_unapproved_changes: Boolean(r.has_unapproved_changes),
+    updated_by: r.updated_by,
+    updated_at: r.updated_at
+  }));
+  res.json({ success: true, sections });
+}));
 
-// Save draft content (does not affect live website yet)
-app.post('/api/admin/content/draft', authMiddleware, (req, res) => {
+app.post('/api/admin/content/draft', authMiddleware, wrap(async (req, res) => {
   const { section_key, content, summary } = req.body;
   if (!section_key || !content) {
     return res.status(400).json({ success: false, message: '섹션 키와 콘텐츠 내용이 필요합니다.' });
   }
   const jsonStr = JSON.stringify(content);
-  db.prepare(`
-    UPDATE cms_contents
-    SET draft_content = ?, has_unapproved_changes = 1, updated_by = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE section_key = ?
-  `).run(jsonStr, req.user.name, section_key);
-
-  // Log revision as draft
-  db.prepare(`
-    INSERT INTO cms_revisions (section_key, version_label, content_json, changed_by, change_summary, action_type)
-    VALUES (?, ?, ?, ?, ?, 'DRAFT_SAVE')
-  `).run(section_key, `draft-${Date.now()}`, jsonStr, req.user.name, summary || '임시 저장');
-
+  await db.query(
+    `UPDATE cms_contents
+     SET draft_content = $1, has_unapproved_changes = 1, updated_by = $2, updated_at = NOW()
+     WHERE section_key = $3`,
+    [jsonStr, req.user.name, section_key]
+  );
+  await db.query(
+    `INSERT INTO cms_revisions (section_key, version_label, content_json, changed_by, change_summary, action_type)
+     VALUES ($1, $2, $3, $4, $5, 'DRAFT_SAVE')`,
+    [section_key, `draft-${Date.now()}`, jsonStr, req.user.name, summary || '임시 저장']
+  );
   res.json({ success: true, message: `'${section_key}' 임시 저장이 완료되었습니다.` });
-});
+}));
 
-// Publish draft content to live website (Approval & Publish pipeline)
-app.post('/api/admin/content/publish', authMiddleware, roleMiddleware(['superadmin', 'admin']), (req, res) => {
+app.post('/api/admin/content/publish', authMiddleware, roleMiddleware(['superadmin', 'admin']), wrap(async (req, res) => {
   const { section_key, version_label, summary } = req.body;
-  const targetKeys = section_key ? [section_key] : null;
 
   try {
-    const rows = targetKeys 
-      ? db.prepare(`SELECT * FROM cms_contents WHERE section_key IN (${targetKeys.map(() => '?').join(',')})`).all(...targetKeys)
-      : db.prepare('SELECT * FROM cms_contents WHERE has_unapproved_changes = 1').all();
+    const { rows } = section_key
+      ? await db.query('SELECT * FROM cms_contents WHERE section_key = $1', [section_key])
+      : await db.query('SELECT * FROM cms_contents WHERE has_unapproved_changes = 1');
 
-    const publishStmt = db.prepare(`
-      UPDATE cms_contents
-      SET published_content = draft_content, has_unapproved_changes = 0, updated_by = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `);
+    const label = version_label || `v${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(Math.random() * 1000)}`;
 
-    const revStmt = db.prepare(`
-      INSERT INTO cms_revisions (section_key, version_label, content_json, changed_by, change_summary, action_type)
-      VALUES (?, ?, ?, ?, ?, 'PUBLISH_APPROVAL')
-    `);
-
-    const label = version_label || `v${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(Math.random()*1000)}`;
-
-    const tx = db.transaction(() => {
+    // Single transaction: all sections publish together or not at all
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
       for (const row of rows) {
-        publishStmt.run(req.user.name, row.id);
-        revStmt.run(row.section_key, label, row.draft_content, req.user.name, summary || '관리자 승인 및 실서버 배포');
+        await client.query(
+          `UPDATE cms_contents
+           SET published_content = draft_content, has_unapproved_changes = 0, updated_by = $1, updated_at = NOW()
+           WHERE id = $2`,
+          [req.user.name, row.id]
+        );
+        await client.query(
+          `INSERT INTO cms_revisions (section_key, version_label, content_json, changed_by, change_summary, action_type)
+           VALUES ($1, $2, $3, $4, $5, 'PUBLISH_APPROVAL')`,
+          [row.section_key, label, row.draft_content, req.user.name, summary || '관리자 승인 및 실서버 배포']
+        );
       }
-    });
-    tx();
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
 
     res.json({ success: true, message: `총 ${rows.length}개 섹션이 실서비스에 즉시 게시(Publish)되었습니다.`, version: label });
   } catch (err) {
     res.status(500).json({ success: false, message: '배포 실패: ' + err.message });
   }
-});
+}));
 
-// Revert/Rollback to a specific revision
-app.post('/api/admin/content/rollback', authMiddleware, roleMiddleware(['superadmin', 'admin']), (req, res) => {
+app.post('/api/admin/content/rollback', authMiddleware, roleMiddleware(['superadmin', 'admin']), wrap(async (req, res) => {
   const { revision_id } = req.body;
-  const rev = db.prepare('SELECT * FROM cms_revisions WHERE id = ?').get(revision_id);
+  const { rows } = await db.query('SELECT * FROM cms_revisions WHERE id = $1', [revision_id]);
+  const rev = rows[0];
   if (!rev) {
     return res.status(404).json({ success: false, message: '해당 버전을 찾을 수 없습니다.' });
   }
 
-  // Set as draft and immediately publish, or set as draft for review
-  db.prepare(`
-    UPDATE cms_contents
-    SET draft_content = ?, published_content = ?, has_unapproved_changes = 0, updated_by = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE section_key = ?
-  `).run(rev.content_json, rev.content_json, req.user.name, rev.section_key);
-
-  // Record rollback action in history
-  db.prepare(`
-    INSERT INTO cms_revisions (section_key, version_label, content_json, changed_by, change_summary, action_type)
-    VALUES (?, ?, ?, ?, ?, 'ROLLBACK')
-  `).run(rev.section_key, `rollback-to-${rev.version_label}`, rev.content_json, req.user.name, `버전 [${rev.version_label}] 로 롤백 복원`);
+  await db.query(
+    `UPDATE cms_contents
+     SET draft_content = $1, published_content = $1, has_unapproved_changes = 0, updated_by = $2, updated_at = NOW()
+     WHERE section_key = $3`,
+    [rev.content_json, req.user.name, rev.section_key]
+  );
+  await db.query(
+    `INSERT INTO cms_revisions (section_key, version_label, content_json, changed_by, change_summary, action_type)
+     VALUES ($1, $2, $3, $4, $5, 'ROLLBACK')`,
+    [rev.section_key, `rollback-to-${rev.version_label}`, rev.content_json, req.user.name, `버전 [${rev.version_label}] 로 롤백 복원`]
+  );
 
   res.json({ success: true, message: `섹션 '${rev.section_key}'이(가) [${rev.version_label}] 버전으로 성공적으로 롤백 복원되었습니다.` });
-});
+}));
 
-// Get Revision History
-app.get('/api/admin/revisions', authMiddleware, (req, res) => {
+app.get('/api/admin/revisions', authMiddleware, wrap(async (req, res) => {
   const { section_key } = req.query;
-  let q = 'SELECT * FROM cms_revisions';
   const params = [];
+  let q = 'SELECT * FROM cms_revisions';
   if (section_key) {
-    q += ' WHERE section_key = ?';
+    q += ' WHERE section_key = $1';
     params.push(section_key);
   }
   q += ' ORDER BY id DESC LIMIT 50';
-  const revisions = db.prepare(q).all(...params);
-  res.json({ success: true, revisions });
-});
+  const { rows } = await db.query(q, params);
+  res.json({ success: true, revisions: rows });
+}));
 
-// Image / File upload for CMS
 app.post('/api/admin/upload', authMiddleware, upload.single('file'), (req, res) => {
   if (!req.file) {
     return res.status(400).json({ success: false, message: '업로드할 파일이 없습니다.' });
@@ -270,94 +268,77 @@ app.post('/api/admin/upload', authMiddleware, upload.single('file'), (req, res) 
   res.json({ success: true, fileUrl, filename: req.file.filename });
 });
 
-// Data Backup (Export whole database as JSON)
-app.get('/api/admin/backup/export', authMiddleware, roleMiddleware(['superadmin', 'admin']), (req, res) => {
-  try {
-    const contents = db.prepare('SELECT * FROM cms_contents').all();
-    const revisions = db.prepare('SELECT * FROM cms_revisions').all();
-    const inquiries = db.prepare('SELECT * FROM inquiries').all();
-    const fridgeItems = db.prepare('SELECT * FROM fridge_items').all();
-    
-    const backupData = {
-      timestamp: new Date().toISOString(),
-      version: '1.0',
-      exportedBy: req.user.username,
-      cms_contents: contents,
-      cms_revisions: revisions,
-      inquiries: inquiries,
-      fridge_items: fridgeItems
-    };
+app.get('/api/admin/backup/export', authMiddleware, roleMiddleware(['superadmin', 'admin']), wrap(async (req, res) => {
+  const contents = (await db.query('SELECT * FROM cms_contents')).rows;
+  const revisions = (await db.query('SELECT * FROM cms_revisions')).rows;
+  const inquiries = (await db.query('SELECT * FROM inquiries')).rows;
+  const fridgeItems = (await db.query('SELECT * FROM fridge_items')).rows;
 
-    res.setHeader('Content-Type', 'application/json');
-    res.setHeader('Content-Disposition', `attachment; filename=smartkitchen-backup-${Date.now()}.json`);
-    res.send(JSON.stringify(backupData, null, 2));
-  } catch (err) {
-    res.status(500).json({ success: false, message: '백업 생성 실패: ' + err.message });
-  }
-});
+  const backupData = {
+    timestamp: new Date().toISOString(),
+    version: '1.0',
+    exportedBy: req.user.username,
+    cms_contents: contents,
+    cms_revisions: revisions,
+    inquiries,
+    fridge_items: fridgeItems
+  };
+
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Content-Disposition', `attachment; filename=smartkitchen-backup-${Date.now()}.json`);
+  res.send(JSON.stringify(backupData, null, 2));
+}));
+
 
 /* ==========================================================================
-   4. INTERACTIVE AGENT & FRIDGE SIMULATION API (에이전틱 AI 자율학습)
+   4. INTERACTIVE AGENT & FRIDGE SIMULATION API
    ========================================================================== */
-// Get current fridge inventory
-app.get('/api/agent/fridge', (req, res) => {
-  const items = db.prepare('SELECT * FROM fridge_items ORDER BY expiry_date ASC').all();
-  res.json({ success: true, items });
-});
+app.get('/api/agent/fridge', wrap(async (req, res) => {
+  const { rows } = await db.query('SELECT * FROM fridge_items ORDER BY expiry_date ASC');
+  res.json({ success: true, items: rows });
+}));
 
-// Add fridge item
-app.post('/api/agent/fridge', (req, res) => {
+app.post('/api/agent/fridge', wrap(async (req, res) => {
   const { name, category, quantity, expiry_date, storage_type } = req.body;
   if (!name || !expiry_date) {
     return res.status(400).json({ success: false, message: '재료명과 유통기한을 입력해주세요.' });
   }
-  const result = db.prepare(`
-    INSERT INTO fridge_items (name, category, quantity, expiry_date, storage_type)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(name, category || '기타', quantity || '적당량', expiry_date, storage_type || 'cold');
+  const { rows } = await db.query(
+    `INSERT INTO fridge_items (name, category, quantity, expiry_date, storage_type)
+     VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+    [name, category || '기타', quantity || '적당량', expiry_date, storage_type || 'cold']
+  );
+  res.json({ success: true, id: rows[0].id, message: '식재료가 등록되었습니다.' });
+}));
 
-  res.json({ success: true, id: result.lastInsertRowid, message: '식재료가 등록되었습니다.' });
-});
-
-// Delete fridge item
-app.delete('/api/agent/fridge/:id', (req, res) => {
-  db.prepare('DELETE FROM fridge_items WHERE id = ?').run(req.params.id);
+app.delete('/api/agent/fridge/:id', wrap(async (req, res) => {
+  await db.query('DELETE FROM fridge_items WHERE id = $1', [req.params.id]);
   res.json({ success: true, message: '식재료가 소진/삭제되었습니다.' });
-});
+}));
 
-// AGENT WORKFLOW RUN: Input Parser -> Reasoning Planner -> Action Agent
-app.post('/api/agent/run-pipeline', (req, res) => {
+app.post('/api/agent/run-pipeline', wrap(async (req, res) => {
   const startTime = Date.now();
   const { rawInput, inputType, userPreference } = req.body;
-  // rawInput: e.g. "어제 사온 삼겹살 400g이랑 된장, 양파 남았는데 오늘 저녁 뭐 해먹지?"
-  // userPreference: { allergies: ['땅콩', '새우'], diet: 'low-carb' }
 
-  // Step 1: Input / Parser Agent Simulation
   const parserResult = simulateInputParser(rawInput, inputType);
-
-  // Fetch current fridge items
-  const currentFridge = db.prepare('SELECT * FROM fridge_items ORDER BY expiry_date ASC').all();
-
-  // Step 2: Reasoning & Planner Agent (Context + Expiry urgency + Guardrail check)
+  const { rows: currentFridge } = await db.query('SELECT * FROM fridge_items ORDER BY expiry_date ASC');
   const reasoningResult = simulateReasoningAgent(parserResult, currentFridge, userPreference);
-
-  // Step 3: Action Agent (Recipe details + Missing Shopping List calculation)
   const actionResult = simulateActionAgent(reasoningResult, currentFridge);
 
-  const latency = Date.now() - startTime + Math.floor(Math.random() * 400) + 500; // Realistic 1.2~1.8s
+  const latency = Date.now() - startTime + Math.floor(Math.random() * 400) + 500;
 
-  // Log run to DB
-  db.prepare(`
-    INSERT INTO agent_runs (session_name, input_raw, parsed_result, reasoning_result, action_result, latency_ms, success_score)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    `Session-${Date.now()}`,
-    rawInput || '(인벤토리 기반 자율 추천)',
-    JSON.stringify(parserResult),
-    JSON.stringify(reasoningResult),
-    JSON.stringify(actionResult),
-    latency,
-    0.98
+  await db.query(
+    `INSERT INTO agent_runs (session_name, input_raw, parsed_result, reasoning_result, action_result, latency_ms, success_score)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      `Session-${Date.now()}`,
+      rawInput || '(인벤토리 기반 자율 추천)',
+      JSON.stringify(parserResult),
+      JSON.stringify(reasoningResult),
+      JSON.stringify(actionResult),
+      latency,
+      0.98
+    ]
   );
 
   res.json({
@@ -369,7 +350,55 @@ app.post('/api/agent/run-pipeline', (req, res) => {
       step3_action: actionResult
     }
   });
+}));
+
+/* ==========================================================================
+   5. INQUIRIES & CONTACT API
+   ========================================================================== */
+app.post('/api/public/inquiry', wrap(async (req, res) => {
+  const { type, name, org_name, contact, email, category, message } = req.body;
+  if (!name || !contact || !email) {
+    return res.status(400).json({ success: false, message: '이름, 연락처, 이메일은 필수 입력입니다.' });
+  }
+  await db.query(
+    `INSERT INTO inquiries (type, name, org_name, contact, email, category, message)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [type || 'inquiry', name, org_name || '', contact, email, category || '프로젝트 문의', message || '']
+  );
+  res.json({ success: true, message: '문의가 안전하게 접수되었습니다. 담당자가 확인 후 연락드리겠습니다.' });
+}));
+
+app.get('/api/admin/inquiries', authMiddleware, wrap(async (req, res) => {
+  const { rows } = await db.query('SELECT * FROM inquiries ORDER BY id DESC');
+  res.json({ success: true, inquiries: rows });
+}));
+
+app.patch('/api/admin/inquiries/:id/status', authMiddleware, wrap(async (req, res) => {
+  const { status } = req.body;
+  await db.query('UPDATE inquiries SET status = $1 WHERE id = $2', [status, req.params.id]);
+  res.json({ success: true, message: '문의 처리 상태가 변경되었습니다.' });
+}));
+
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', time: new Date().toISOString() });
 });
+
+// Error handler (must be after routes)
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(500).json({ success: false, message: '서버 오류: ' + err.message });
+});
+
+// Local dev: listen directly. On Vercel, the app is exported as a serverless handler.
+if (!process.env.VERCEL) {
+  const PORT = process.env.PORT || 5000;
+  app.listen(PORT, () => {
+    console.log(`[SmartKitchen Server] Running on http://localhost:${PORT}`);
+  });
+}
+
+
+
 
 function simulateInputParser(input, type) {
   if (!input || input.trim() === '') {
@@ -499,39 +528,5 @@ function simulateActionAgent(reasoning, fridge) {
   };
 }
 
-/* ==========================================================================
-   5. INQUIRIES & CONTACT API (수강/출강/제휴 문의)
-   ========================================================================== */
-app.post('/api/public/inquiry', (req, res) => {
-  const { type, name, org_name, contact, email, category, message } = req.body;
-  if (!name || !contact || !email) {
-    return res.status(400).json({ success: false, message: '이름, 연락처, 이메일은 필수 입력입니다.' });
-  }
+module.exports = app;
 
-  db.prepare(`
-    INSERT INTO inquiries (type, name, org_name, contact, email, category, message)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(type || 'inquiry', name, org_name || '', contact, email, category || '프로젝트 문의', message || '');
-
-  res.json({ success: true, message: '문의가 안전하게 접수되었습니다. 담당자가 확인 후 연락드리겠습니다.' });
-});
-
-app.get('/api/admin/inquiries', authMiddleware, (req, res) => {
-  const list = db.prepare('SELECT * FROM inquiries ORDER BY id DESC').all();
-  res.json({ success: true, inquiries: list });
-});
-
-app.patch('/api/admin/inquiries/:id/status', authMiddleware, (req, res) => {
-  const { status } = req.body;
-  db.prepare('UPDATE inquiries SET status = ? WHERE id = ?').run(status, req.params.id);
-  res.json({ success: true, message: '문의 처리 상태가 변경되었습니다.' });
-});
-
-// Health check
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', time: new Date().toISOString() });
-});
-
-app.listen(PORT, () => {
-  console.log(`[SmartKitchen Server] Running on http://localhost:${PORT}`);
-});

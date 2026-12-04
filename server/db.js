@@ -1,92 +1,115 @@
-const Database = require('better-sqlite3');
-const path = require('path');
-const fs = require('fs');
+﻿const path = require('path');
 const bcrypt = require('bcryptjs');
+const { Pool, types } = require('pg');
 
-const dbDir = path.join(__dirname, 'data');
-if (!fs.existsSync(dbDir)) {
-  fs.mkdirSync(dbDir, { recursive: true });
+// Keep DATE columns as plain YYYY-MM-DD strings
+types.setTypeParser(1082, (v) => v);
+
+try {
+  require('dotenv').config({ path: path.join(__dirname, '..', '.env.local') });
+} catch (e) {
+  // dotenv is optional; Vercel injects env vars directly
 }
 
-const db = new Database(path.join(dbDir, 'smartkitchen.db'));
+const connectionString = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+if (!connectionString) {
+  throw new Error('DATABASE_URL 환경 변수가 설정되지 않았습니다.');
+}
 
-// PRAGMA foreign_keys = ON
-db.pragma('journal_mode = WAL');
+// Serverless: keep the pool small; warm function instances reuse it.
+const pool = new Pool({
+  connectionString,
+  max: 3,
+  ssl: connectionString.includes('localhost') ? false : { rejectUnauthorized: true }
+});
+
+const db = {
+  query: (text, params = []) => pool.query(text, params),
+  connect: () => pool.connect()
+};
+
+let initPromise = null;
 
 function initDb() {
-  // 1. Users table (Admin accounts and role permissions)
-  db.exec(`
+  if (!initPromise) {
+    initPromise = (async () => {
+      await initSchema();
+      await seedInitialData();
+    })().catch((err) => {
+      initPromise = null; // allow retry on next request
+      throw err;
+    });
+  }
+  return initPromise;
+}
+
+async function initSchema() {
+  await db.query(`
     CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       username TEXT UNIQUE NOT NULL,
       password TEXT NOT NULL,
       name TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'editor', -- 'superadmin', 'admin', 'editor'
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
+      role TEXT NOT NULL DEFAULT 'editor',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
   `);
 
-  // 2. CMS Settings table (Current draft and Published state)
-  // key: e.g. 'site_config', 'design_tokens', 'navigation', 'hero_section', 'agent_pipeline', 'personas', 'faq', etc.
-  db.exec(`
+  await db.query(`
     CREATE TABLE IF NOT EXISTS cms_contents (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       section_key TEXT UNIQUE NOT NULL,
       draft_content TEXT NOT NULL,
       published_content TEXT NOT NULL,
       has_unapproved_changes INTEGER DEFAULT 0,
       updated_by TEXT,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
   `);
 
-  // 3. CMS Revision History & Version Rollback
-  db.exec(`
+  await db.query(`
     CREATE TABLE IF NOT EXISTS cms_revisions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       section_key TEXT NOT NULL,
       version_label TEXT NOT NULL,
       content_json TEXT NOT NULL,
       changed_by TEXT NOT NULL,
       change_summary TEXT,
-      action_type TEXT NOT NULL, -- 'DRAFT_SAVE', 'PUBLISH_APPROVAL', 'ROLLBACK'
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
+      action_type TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
   `);
 
-  // 4. Inquiries / Contact Messages (교육 및 제휴 문의)
-  db.exec(`
+  await db.query(`
     CREATE TABLE IF NOT EXISTS inquiries (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      type TEXT DEFAULT 'inquiry', -- 'inquiry' or 'instructor'
+      id SERIAL PRIMARY KEY,
+      type TEXT DEFAULT 'inquiry',
       name TEXT NOT NULL,
       org_name TEXT,
       contact TEXT NOT NULL,
       email TEXT NOT NULL,
       category TEXT,
       message TEXT,
-      status TEXT DEFAULT 'pending', -- 'pending', 'contacted', 'completed'
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
+      status TEXT DEFAULT 'pending',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
   `);
 
-  // 5. Interactive Fridge Inventory & Agent History (자율 학습 및 실습용)
-  db.exec(`
+  await db.query(`
     CREATE TABLE IF NOT EXISTS fridge_items (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       name TEXT NOT NULL,
-      category TEXT NOT NULL, -- '채소', '육류', '해산물', '유제품/계란', '양념/가공식품', '기타'
+      category TEXT NOT NULL,
       quantity TEXT NOT NULL,
       expiry_date DATE NOT NULL,
-      storage_type TEXT DEFAULT 'cold', -- 'cold', 'frozen', 'room'
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
+      storage_type TEXT DEFAULT 'cold',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
   `);
 
-  // 6. Agentic Execution Logs & Learning Runs
-  db.exec(`
+  await db.query(`
     CREATE TABLE IF NOT EXISTS agent_runs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id SERIAL PRIMARY KEY,
       session_name TEXT NOT NULL,
       input_raw TEXT NOT NULL,
       parsed_result TEXT,
@@ -94,25 +117,18 @@ function initDb() {
       action_result TEXT,
       latency_ms INTEGER,
       success_score REAL,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
   `);
-
-  seedInitialData();
 }
 
-function seedInitialData() {
-  // Seed superadmin user if not exists
-  const userCheck = db.prepare('SELECT id FROM users WHERE username = ?').get('admin');
-  if (!userCheck) {
-    const salt = bcrypt.genSaltSync(10);
-    const hash = bcrypt.hashSync('admin1234!', salt);
-    db.prepare('INSERT INTO users (username, password, name, role) VALUES (?, ?, ?, ?)').run(
-      'admin',
-      hash,
-      '총괄 최고관리자',
-      'superadmin'
-    );
+async function seedInitialData() {
+  const userCheck = await db.query('SELECT id FROM users WHERE username = $1', ['admin']);
+  if (userCheck.rowCount === 0) {
+    const hash = bcrypt.hashSync('admin1234!', bcrypt.genSaltSync(10));
+    await db.query('INSERT INTO users (username, password, name, role) VALUES ($1, $2, $3, $4)', [
+      'admin', hash, '총괄 최고관리자', 'superadmin'
+    ]);
     console.log('[DB] Default superadmin (admin / admin1234!) created.');
   }
 
@@ -372,48 +388,48 @@ function seedInitialData() {
     }
   ];
 
-  const checkContent = db.prepare('SELECT count(*) as count FROM cms_contents').get();
-  if (checkContent.count === 0) {
-    const insertStmt = db.prepare(`
-      INSERT INTO cms_contents (section_key, draft_content, published_content, has_unapproved_changes, updated_by)
-      VALUES (?, ?, ?, 0, 'system')
-    `);
-    const revStmt = db.prepare(`
-      INSERT INTO cms_revisions (section_key, version_label, content_json, changed_by, change_summary, action_type)
-      VALUES (?, 'v1.0.0-initial', ?, 'system', '초기 시스템 시드 데이터 생성', 'PUBLISH_APPROVAL')
-    `);
 
+  const checkContent = await db.query('SELECT count(*)::int AS count FROM cms_contents');
+  if (checkContent.rows[0].count === 0) {
     for (const section of defaultSections) {
       const jsonStr = JSON.stringify(section.data);
-      insertStmt.run(section.key, jsonStr, jsonStr);
-      revStmt.run(section.key, jsonStr);
+      await db.query(
+        `INSERT INTO cms_contents (section_key, draft_content, published_content, has_unapproved_changes, updated_by)
+         VALUES ($1, $2, $3, 0, 'system')`,
+        [section.key, jsonStr, jsonStr]
+      );
+      await db.query(
+        `INSERT INTO cms_revisions (section_key, version_label, content_json, changed_by, change_summary, action_type)
+         VALUES ($1, 'v1.0.0-initial', $2, 'system', '초기 시스템 시드 데이터 생성', 'PUBLISH_APPROVAL')`,
+        [section.key, jsonStr]
+      );
     }
     console.log('[DB] Default CMS sections seeded successfully.');
   }
 
-  // Seed default fridge items for interactive demo
-  const fridgeCheck = db.prepare('SELECT count(*) as count FROM fridge_items').get();
-  if (fridgeCheck.count === 0) {
-    const insertItem = db.prepare(`
-      INSERT INTO fridge_items (name, category, quantity, expiry_date, storage_type)
-      VALUES (?, ?, ?, ?, ?)
-    `);
-
+  const fridgeCheck = await db.query('SELECT count(*)::int AS count FROM fridge_items');
+  if (fridgeCheck.rows[0].count === 0) {
     const today = new Date();
     const addDays = (d) => {
       const date = new Date(today);
       date.setDate(date.getDate() + d);
       return date.toISOString().split('T')[0];
     };
-
-    insertItem.run('애호박', '채소', '1개', addDays(1), 'cold'); // 임박!
-    insertItem.run('양파', '채소', '2개', addDays(2), 'cold'); // 임박!
-    insertItem.run('돼지고기 목살', '육류', '300g', addDays(3), 'cold');
-    insertItem.run('두부', '유제품/계란', '1모', addDays(2), 'cold');
-    insertItem.run('계란', '유제품/계란', '6알', addDays(10), 'cold');
-    insertItem.run('대파', '채소', '1단', addDays(5), 'cold');
-    insertItem.run('신김치', '양념/가공식품', '반포기', addDays(25), 'cold');
-
+    const items = [
+      ['애호박', '채소', '1개', addDays(1), 'cold'],
+      ['양파', '채소', '2개', addDays(2), 'cold'],
+      ['돼지고기 목살', '육류', '300g', addDays(3), 'cold'],
+      ['두부', '유제품/계란', '1모', addDays(2), 'cold'],
+      ['계란', '유제품/계란', '6알', addDays(10), 'cold'],
+      ['대파', '채소', '1단', addDays(5), 'cold'],
+      ['신김치', '양념/가공식품', '반포기', addDays(25), 'cold']
+    ];
+    for (const it of items) {
+      await db.query(
+        'INSERT INTO fridge_items (name, category, quantity, expiry_date, storage_type) VALUES ($1, $2, $3, $4, $5)',
+        it
+      );
+    }
     console.log('[DB] Sample fridge items seeded.');
   }
 }
@@ -422,3 +438,5 @@ module.exports = {
   db,
   initDb
 };
+
+
