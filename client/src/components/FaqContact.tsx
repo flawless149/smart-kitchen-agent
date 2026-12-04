@@ -143,7 +143,7 @@ export const FaqContact: React.FC<FaqContactProps> = ({ faqData, generalInfo, th
                     <div>
                       <span className="text-xs text-slate-400 block font-medium">전화 상담</span>
                       <a href={`tel:${generalInfo?.contactPhone}`} className="font-bold hover:text-blue-600">
-                        {generalInfo?.contactPhone || '010-2008-9232'}
+                        {generalInfo?.contactPhone || 'XXX-XXXX-XXXX'}
                       </a>
                     </div>
                   </div>
@@ -155,7 +155,7 @@ export const FaqContact: React.FC<FaqContactProps> = ({ faqData, generalInfo, th
                     <div>
                       <span className="text-xs text-slate-400 block font-medium">이메일 문의</span>
                       <a href={`mailto:${generalInfo?.contactEmail}`} className="font-bold hover:text-indigo-600">
-                        {generalInfo?.contactEmail || 'contact@smartkitchen-agent.ai'}
+                        {generalInfo?.contactEmail || 'XXXX@XXXX.XXX'}
                       </a>
                     </div>
                   </div>

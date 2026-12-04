@@ -142,8 +142,8 @@ async function seedInitialData() {
         brandSub: 'AI 에이전틱 프로젝트 · 자율 학습 플랫폼',
         authorName: '202206212 문헌정보학과 이지용',
         mentorOrg: '대학 AI 교육 파트너 YNCEDU 협력 기획 모델',
-        contactPhone: '010-2008-9232',
-        contactEmail: 'contact@smartkitchen-agent.ai',
+        contactPhone: 'XXX-XXXX-XXXX',
+        contactEmail: 'XXXX@XXXX.XXX',
         companyName: '스마트 키친 에이전트 AI 프로젝트 랩',
         address: '서울특별시 서초구 강남대로 / 성남시 분당구 판교 AI 연구센터',
         copyright: '© 2026 Smart Kitchen Agent. All Rights Reserved.'

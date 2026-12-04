@@ -34,7 +34,7 @@ export const Header: React.FC<HeaderProps> = ({ generalInfo, theme, navItems = [
               </div>
               <div className="flex flex-col">
                 <div className="flex items-center space-x-2">
-                  <span className="font-extrabold text-xl text-slate-900 tracking-tight">
+                  <span className="font-extrabold text-base sm:text-lg text-slate-900 tracking-tight whitespace-nowrap">
                     {generalInfo?.siteName || 'Smart Kitchen Agent'}
                   </span>
                   <span className="text-[10px] font-bold px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full tracking-wide uppercase">
@@ -49,12 +49,12 @@ export const Header: React.FC<HeaderProps> = ({ generalInfo, theme, navItems = [
           </div>
 
           {/* Desktop Navigation */}
-          <nav className="hidden lg:flex items-center space-x-1 xl:space-x-3">
+          <nav className="hidden lg:flex items-center space-x-0.5 xl:space-x-1">
             {sortedNav.map((item) => (
               <a
                 key={item.id}
                 href={item.target}
-                className="px-3 py-2 text-sm font-semibold text-slate-600 hover:text-blue-600 hover:bg-slate-50 rounded-lg transition-colors"
+                className="px-2 xl:px-2.5 py-2 text-xs xl:text-[13px] font-semibold whitespace-nowrap text-slate-600 hover:text-blue-600 hover:bg-slate-50 rounded-lg transition-colors"
               >
                 {item.label}
               </a>
