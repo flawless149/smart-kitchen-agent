@@ -1,4 +1,4 @@
-﻿const path = require('path');
+const path = require('path');
 const bcrypt = require('bcryptjs');
 const { Pool, types } = require('pg');
 
@@ -145,7 +145,7 @@ async function seedInitialData() {
         contactPhone: 'XXX-XXXX-XXXX',
         contactEmail: 'XXXX@XXXX.XXX',
         companyName: '스마트 키친 에이전트 AI 프로젝트 랩',
-        address: '서울특별시 서초구 강남대로 / 성남시 분당구 판교 AI 연구센터',
+        address: '부산대학교',
         copyright: '© 2026 Smart Kitchen Agent. All Rights Reserved.'
       }
     },
@@ -173,7 +173,7 @@ async function seedInitialData() {
           { id: 'm2', label: '문제 정의 & 기대효과', target: '#problems', visible: true, order: 2 },
           { id: 'm3', label: '핵심 서비스 & 기능', target: '#features', visible: true, order: 3 },
           { id: 'm4', label: '에이전트 파이프라인', target: '#agent-workflow', visible: true, order: 4 },
-          { id: 'm5', label: '실시간 키친 에이전트 실습', target: '#interactive-demo', visible: true, order: 5 },
+          { id: 'm5', label: '실시간 실습', target: '#interactive-demo', visible: true, order: 5 },
           { id: 'm6', label: '성과 지표 & 타겟', target: '#metrics', visible: true, order: 6 },
           { id: 'm7', label: '자주 묻는 질문(FAQ)', target: '#faq', visible: true, order: 7 },
           { id: 'm8', label: '상담 & 문의', target: '#contact', visible: true, order: 8 }

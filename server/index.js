@@ -1,4 +1,4 @@
-﻿const express = require('express');
+const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
@@ -330,7 +330,21 @@ app.post('/api/agent/run-pipeline', wrap(async (req, res) => {
   const parserResult = simulateInputParser(rawInput, inputType);
   const { rows: currentFridge } = await db.query('SELECT * FROM fridge_items ORDER BY expiry_date ASC');
   const reasoningResult = simulateReasoningAgent(parserResult, currentFridge, userPreference);
-  const actionResult = simulateActionAgent(reasoningResult, currentFridge);
+
+  // Step A: no selection -> return the candidate list only (action step is null).
+  // Step B: selectedRecipeId given -> return full detail for that recipe.
+  const { selectedRecipeId } = req.body;
+  let actionResult = null;
+  if (selectedRecipeId) {
+    const chosen = reasoningResult.candidates.find(c => c.id === selectedRecipeId);
+    const recipe = RECIPE_CATALOG.find(r => r.id === selectedRecipeId);
+    if (!chosen || !recipe) {
+      return res.status(400).json({ success: false, message: '선택한 레시피를 찾을 수 없거나 알레르기 조건에 맞지 않습니다.' });
+    }
+    reasoningResult.selectedRecipe = chosen;
+    reasoningResult.chefThought = `유통기한이 임박한 재료를 우선 소진하는 메뉴로 "${chosen.title}"을(를) 선택했습니다. ${chosen.reason}`;
+    actionResult = simulateActionAgent(recipe, currentFridge);
+  }
 
   const latency = Date.now() - startTime + Math.floor(Math.random() * 400) + 500;
 
@@ -450,6 +464,66 @@ function simulateInputParser(input, type) {
   };
 }
 
+// Recipe catalog. `allergens` lists allergy categories the recipe conflicts with.
+const RECIPE_CATALOG = [
+  {
+    id: 'rec_1',
+    title: '바삭 애호박 양파 채전 & 비빔장',
+    urgentTarget: ['애호박', '양파'],
+    matchScore: 96,
+    reason: '유통기한 D-1인 애호박과 양파를 100% 전량 소진할 수 있는 최고의 조합입니다.',
+    difficulty: '초급 (15분)',
+    calories: '320 kcal',
+    allergens: ['밀가루'],
+    required: ['애호박', '양파', '부침가루', '식용유', '청양고추'],
+    steps: [
+      '애호박과 양파를 일정한 굵기(0.3cm)로 얇게 채 썰어 볼에 담습니다.',
+      '소금 반 티스푼을 넣고 5분간 절인 후, 나오는 수분에 부침가루 3큰술을 뭉치지 않게 버무립니다.',
+      '팬에 식용유를 넉넉히 두르고 강불로 예열한 후 중불로 낮추어 반죽을 얇게 폅니다.',
+      '가장자리가 노릇해질 때 뒤집어 양면을 바삭하게 구워내면 완성!'
+    ],
+    cookingTips: '물을 넣지 않고 애호박 자체 수분으로만 반죽하면 더욱 바삭한 식감을 얻을 수 있습니다.'
+  },
+  {
+    id: 'rec_2',
+    title: '얼큰 돼지고기 애호박 고추장찌개',
+    urgentTarget: ['애호박', '양파', '돼지고기 목살', '두부'],
+    matchScore: 94,
+    reason: '퇴근 후 따뜻한 국물 요리로 냉장고의 잔여 채소와 두부, 목살을 완벽하게 융합합니다.',
+    difficulty: '중급 (25분)',
+    calories: '450 kcal',
+    allergens: ['대두(콩)'],
+    required: ['애호박', '양파', '돼지고기 목살', '두부', '고추장', '청양고추'],
+    steps: [
+      '돼지고기 목살을 한입 크기로 썰어 참기름에 가볍게 볶아 줍니다.',
+      '물 2컵과 고추장 1큰술을 풀어 끓이다가 고기를 넣고 5분간 우립니다.',
+      '애호박, 양파, 두부를 먹기 좋은 크기로 썰어 넣고 중불에서 10분 더 끓입니다.',
+      '청양고추를 어슷 썰어 올리고 불을 끄면 완성!'
+    ],
+    cookingTips: '고추장은 한 번에 많이 넣기보다 조금씩 풀어 간을 맞추면 맛의 균형이 좋아집니다.'
+  },
+  {
+    id: 'rec_3',
+    title: '담백한 두부 버섯 야채 볶음',
+    urgentTarget: ['두부', '양파'],
+    matchScore: 89,
+    reason: '고단백 저칼로리 식단 유지자에게 최적화된 초간단 볶음 요리입니다.',
+    difficulty: '초급 (10분)',
+    calories: '210 kcal',
+    allergens: ['대두(콩)'],
+    required: ['두부', '양파', '식용유', '간장'],
+    steps: [
+      '두부는 키친타월로 물기를 제거하고 한입 크기로 썹니다.',
+      '팬에 식용유를 두르고 두부를 노릇하게 굽습니다.',
+      '양파를 채 썰어 함께 볶다가 간장 1작은술로 간을 합니다.',
+      '접시에 담고 깨를 뿌리면 완성!'
+    ],
+    cookingTips: '두부의 물기를 충분히 빼야 노릇하게 잘 구워집니다.'
+  }
+];
+
+const PRICE_TABLE = { '부침가루': '2,400원', '식용유': '4,500원', '돼지고기 목살': '8,900원', '고추장': '3,000원', '두부': '1,500원', '간장': '3,200원' };
+
 function simulateReasoningAgent(parsed, fridge, pref = {}) {
   // Check urgent items (expiring within 2 days)
   const urgentItems = fridge.filter(f => {
@@ -460,81 +534,51 @@ function simulateReasoningAgent(parsed, fridge, pref = {}) {
   const urgentNames = urgentItems.map(i => i.name);
   const allergies = pref.allergies || [];
 
-  // Recipe candidates based on smart kitchen reasoning
-  let candidateRecipes = [
-    {
-      id: 'rec_1',
-      title: '바삭 애호박 양파 채전 & 비빔장',
-      urgentTarget: ['애호박', '양파'],
-      matchScore: 96,
-      reason: '유통기한 D-1인 애호박과 양파를 100% 전량 소진할 수 있는 최고의 조합입니다.',
-      difficulty: '초급 (15분)',
-      calories: '320 kcal',
-      isSafe: !allergies.includes('밀가루')
-    },
-    {
-      id: 'rec_2',
-      title: '얼큰 돼지고기 애호박 고추장찌개',
-      urgentTarget: ['애호박', '양파', '돼지고기 목살', '두부'],
-      matchScore: 94,
-      reason: '퇴근 후 따뜻한 국물 요리로 냉장고의 잔여 채소와 두부, 목살을 완벽하게 융합합니다.',
-      difficulty: '중급 (25분)',
-      calories: '450 kcal',
-      isSafe: true
-    },
-    {
-      id: 'rec_3',
-      title: '담백한 두부 버섯 야채 볶음',
-      urgentTarget: ['두부', '양파'],
-      matchScore: 89,
-      reason: '고단백 저칼로리 식단 유지자에게 최적화된 초간단 볶음 요리입니다.',
-      difficulty: '초급 (10분)',
-      calories: '210 kcal',
-      isSafe: true
-    }
-  ];
+  // Exclude recipes that conflict with the selected allergies (safety guardrail)
+  const candidates = RECIPE_CATALOG
+    .filter(r => !r.allergens.some(a => allergies.includes(a)))
+    .map(({ id, title, urgentTarget, matchScore, reason, difficulty, calories }) => ({
+      id, title, urgentTarget, matchScore, reason, difficulty, calories, isSafe: true
+    }));
+
+  const excludedCount = RECIPE_CATALOG.length - candidates.length;
 
   return {
     urgentItemsIdentified: urgentNames,
     safetyGuardrailPassed: true,
     excludedIngredients: allergies,
-    selectedRecipe: candidateRecipes[0],
-    alternatives: candidateRecipes.slice(1),
-    chefThought: `현재 냉장고 분석 결과, 유통기한이 임박한 [${urgentNames.join(', ')}]을(를) 최우선 소진할 수 있는 메뉴로 "${candidateRecipes[0].title}"을 추천 계획으로 선정했습니다.`
+    excludedRecipeCount: excludedCount,
+    candidates,
+    selectedRecipe: null,
+    chefThought: candidates.length > 1
+      ? `유통기한이 임박한 [${urgentNames.join(', ')}]을(를) 우선 소진할 수 있는 메뉴 ${candidates.length}가지를 찾았습니다. 아래에서 하나를 선택하면 조리 순서와 장보기 목록을 보여드립니다.`
+      : `유통기한이 임박한 [${urgentNames.join(', ')}] 기준으로 추천 가능한 메뉴가 ${candidates.length}가지 있습니다.`
   };
 }
 
-function simulateActionAgent(reasoning, fridge) {
+function simulateActionAgent(recipe, fridge) {
   const currentItemNames = fridge.map(i => i.name);
-  
-  // Recipe details
-  const steps = [
-    '애호박과 양파를 일정한 굵기(0.3cm)로 얇게 채 썰어 볼에 담습니다.',
-    '소금 반 티스푼을 넣고 5분간 절인 후, 나오는 수분에 부침가루 3큰술을 뭉치지 않게 버무립니다.',
-    '팬에 식용유를 넉넉히 두르고 강불로 예열한 후 중불로 낮추어 반죽을 얇게 폅니다.',
-    '가장자리가 노릇해질 때 뒤집어 양면을 바삭하게 구워내면 완성!'
-  ];
 
-  // Missing ingredients required for the dish
-  const requiredAll = ['애호박', '양파', '부침가루', '식용유', '청양고추'];
-  const missing = requiredAll.filter(item => !currentItemNames.some(c => c.includes(item)));
+  // Missing ingredients required for the selected dish
+  const missing = recipe.required.filter(item => !currentItemNames.some(c => c.includes(item)));
 
   const shoppingList = missing.map(name => ({
     name,
-    estPrice: name === '부침가루' ? '2,400원' : name === '식용유' ? '4,500원' : '1,500원',
+    estPrice: PRICE_TABLE[name] || '1,500원',
     coupangUrl: `https://www.coupang.com/np/search?component=&q=${encodeURIComponent(name)}`,
     marketKurlyUrl: `https://www.kurly.com/search?sword=${encodeURIComponent(name)}`
   }));
 
   return {
-    recipeSteps: steps,
-    cookingTips: '물을 넣지 않고 애호박 자체 수분으로만 반죽하면 더욱 바삭한 식감을 얻을 수 있습니다.',
+    recipeId: recipe.id,
+    recipeSteps: recipe.steps,
+    cookingTips: recipe.cookingTips,
     missingIngredients: missing,
     shoppingList,
     affiliateSummary: '부족한 재료를 원클릭으로 쿠팡 또는 마켓컬리 장바구니에 담아 바로 주문할 수 있습니다.'
   };
 }
 
-module.exports = app;
 
+module.exports = app;
 

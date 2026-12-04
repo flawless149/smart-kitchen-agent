@@ -37,7 +37,7 @@ export const Footer: React.FC<FooterProps> = ({ generalInfo, onOpenAdmin }) => {
               <div>상호 / 연구랩: {generalInfo?.companyName || '스마트 키친 에이전트 AI 프로젝트 랩'}</div>
               <div>책임 연구자: {generalInfo?.authorName || '202206212_문헌정보학과_이지용'}</div>
               <div>협력/멘토링: {generalInfo?.mentorOrg || '대학 AI 교육 파트너 YNCEDU'}</div>
-              <div>주소: {generalInfo?.address || '서울특별시 서초구 강남대로 / 판교 AI 센터'}</div>
+              <div>주소: {generalInfo?.address || '부산대학교'}</div>
             </div>
           </div>
 

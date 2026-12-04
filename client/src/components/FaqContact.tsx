@@ -167,7 +167,7 @@ export const FaqContact: React.FC<FaqContactProps> = ({ faqData, generalInfo, th
                     <div>
                       <span className="text-xs text-slate-400 block font-medium">연구 및 교육 센터</span>
                       <span className="font-bold text-slate-800">
-                        {generalInfo?.address || '서울특별시 서초구 강남대로 / 판교 AI 연구센터'}
+                        {generalInfo?.address || '부산대학교'}
                       </span>
                     </div>
                   </div>

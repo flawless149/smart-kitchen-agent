@@ -24,6 +24,8 @@ export const InteractiveFridge: React.FC<InteractiveFridgeProps> = ({ theme: _th
 
   // Pipeline execution results
   const [pipelineResult, setPipelineResult] = useState<any>(null);
+  // Last submitted input, reused when the user picks a recipe from the list
+  const [pendingInput, setPendingInput] = useState<{ prompt?: string }>({});
 
   // Fetch fridge items from server
   const loadFridge = async () => {
@@ -86,8 +88,10 @@ export const InteractiveFridge: React.FC<InteractiveFridgeProps> = ({ theme: _th
     }
   };
 
-  // Run full Agentic AI Pipeline
-  const runAgentPipeline = async (customPrompt?: string) => {
+  // Step A: run the pipeline and show the candidate list (no recipe chosen yet)
+  // Step B: when a candidate is chosen, re-run with selectedRecipeId to get full detail
+  const runAgentPipeline = async (customPrompt?: string, recipeId?: string) => {
+    setPendingInput({ prompt: customPrompt });
     setPipelineRunning(true);
     try {
       const res = await fetch('/api/agent/run-pipeline', {
@@ -98,18 +102,28 @@ export const InteractiveFridge: React.FC<InteractiveFridgeProps> = ({ theme: _th
           inputType: customInput ? 'text_custom' : 'inventory_only',
           userPreference: {
             allergies: selectedAllergies
-          }
+          },
+          selectedRecipeId: recipeId || null
         })
       });
       const data = await res.json();
       if (data.success) {
         setPipelineResult(data);
+      } else {
+        alert(data.message || '에이전트 파이프라인 실행 중 오류가 발생했습니다.');
       }
     } catch (err) {
       alert('에이전트 파이프라인 실행 중 오류가 발생했습니다.');
     } finally {
       setPipelineRunning(false);
     }
+  };
+
+  const selectRecipe = (recipeId: string) => {
+    runAgentPipeline(pendingInput.prompt, recipeId);
+  };
+  const backToList = () => {
+    runAgentPipeline(pendingInput.prompt);
   };
 
   const getDDay = (expiryDateStr: string) => {
@@ -418,8 +432,64 @@ export const InteractiveFridge: React.FC<InteractiveFridgeProps> = ({ theme: _th
                   </div>
                 </div>
 
+                {/* Recipe candidate list (shown before a recipe is chosen) */}
+                {!pipelineResult.pipeline.step3_action && (
+                  <div className="bg-slate-800 rounded-2xl p-6 border border-slate-700">
+                    <div className="flex items-center justify-between mb-3">
+                      <span className="text-xs font-bold px-2 py-0.5 bg-indigo-900/80 text-indigo-300 rounded border border-indigo-700/60 uppercase">
+                        Step 2. Reasoning & Planner Agent
+                      </span>
+                      <span className="text-xs text-slate-400">추천 {pipelineResult.pipeline.step2_reasoning.candidates.length}개</span>
+                    </div>
+                    <p className="text-xs text-slate-300 mb-4 leading-relaxed">
+                      {pipelineResult.pipeline.step2_reasoning.chefThought}
+                    </p>
+                    {pipelineResult.pipeline.step2_reasoning.excludedRecipeCount > 0 && (
+                      <p className="text-[11px] text-rose-300 mb-4">
+                        알레르기 조건으로 {pipelineResult.pipeline.step2_reasoning.excludedRecipeCount}개 레시피가 제외되었습니다.
+                      </p>
+                    )}
+                    <div className="space-y-3">
+                      {pipelineResult.pipeline.step2_reasoning.candidates.map((c: any) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          disabled={pipelineRunning}
+                          onClick={() => selectRecipe(c.id)}
+                          className="w-full text-left p-4 rounded-xl bg-slate-900 border border-slate-700 hover:border-indigo-500 hover:bg-slate-900/60 transition disabled:opacity-50"
+                        >
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="font-bold text-sm text-white">{c.title}</span>
+                            <span className="text-xs font-extrabold text-amber-400">매칭 {c.matchScore}%</span>
+                          </div>
+                          <div className="text-xs text-slate-400 mb-2">{c.reason}</div>
+                          <div className="flex items-center space-x-2 text-[11px] text-slate-300">
+                            <span className="px-2 py-0.5 bg-slate-700 rounded">{c.difficulty}</span>
+                            <span className="px-2 py-0.5 bg-slate-700 rounded">{c.calories}</span>
+                            <span className="ml-auto text-indigo-300 font-bold">선택하기 →</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Detail view (after a recipe is chosen) */}
+                {pipelineResult.pipeline.step3_action && (
+                  <div className="flex justify-between items-center">
+                    <button
+                      type="button"
+                      onClick={backToList}
+                      disabled={pipelineRunning}
+                      className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-xs font-bold transition disabled:opacity-50"
+                    >
+                      ← 추천 목록으로
+                    </button>
+                  </div>
+                )}
+
                 {/* Step 2: Reasoning & Planner Agent (Chef Recommendation Card) */}
-                <div className="bg-gradient-to-br from-slate-800 via-slate-800 to-indigo-950/40 rounded-2xl p-6 border-2 border-indigo-500/40 shadow-xl relative overflow-hidden">
+                {pipelineResult.pipeline.step3_action && <div className="bg-gradient-to-br from-slate-800 via-slate-800 to-indigo-950/40 rounded-2xl p-6 border-2 border-indigo-500/40 shadow-xl relative overflow-hidden">
                   <div className="flex items-center justify-between mb-4">
                     <div className="flex items-center space-x-2">
                       <ChefHat className="w-5 h-5 text-amber-400" />
@@ -463,10 +533,10 @@ export const InteractiveFridge: React.FC<InteractiveFridgeProps> = ({ theme: _th
                       </div>
                     ))}
                   </div>
-                </div>
+                </div>}
 
                 {/* Step 3: Action Agent (Missing Shopping List & Affiliate) */}
-                <div className="bg-slate-800 rounded-2xl p-5 border border-slate-700">
+                {pipelineResult.pipeline.step3_action && <div className="bg-slate-800 rounded-2xl p-5 border border-slate-700">
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center space-x-2">
                       <ShoppingCart className="w-4 h-4 text-emerald-400" />
@@ -522,7 +592,7 @@ export const InteractiveFridge: React.FC<InteractiveFridgeProps> = ({ theme: _th
                       <span>{pipelineResult.pipeline.step3_action.affiliateSummary}</span>
                     </span>
                   </div>
-                </div>
+                </div>}
 
               </div>
             )}
