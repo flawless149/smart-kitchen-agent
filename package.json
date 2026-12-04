@@ -1,0 +1,10 @@
+{
+  "name": "smart-kitchen-agent-project",
+  "version": "1.0.0",
+  "description": "Smart Kitchen Agent - Agentic AI CMS Platform",
+  "scripts": {
+    "server": "node server/index.js",
+    "client": "npm run dev --prefix client",
+    "build": "npm run build --prefix client"
+  }
+}
